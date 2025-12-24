@@ -1,0 +1,1000 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>消防檢查平板 Pro v3.9 (iPad 橫向版)</title>
+    
+    <!-- 核心庫 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18.2.0/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap');
+        body { font-family: 'Noto Sans TC', sans-serif; background-color: #f1f5f9; -webkit-tap-highlight-color: transparent; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        canvas.signature-pad { background: #fff; border: 2px dashed #cbd5e1; border-radius: 0.5rem; cursor: crosshair; touch-action: none; }
+        
+        /* 動畫 */
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out forwards; }
+        
+        @media print {
+            .no-print { display: none !important; }
+            .print-only { display: block !important; }
+            body { background: white; }
+            .page-break { page-break-before: always; }
+            .avoid-break { page-break-inside: avoid; }
+            * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            /* Hide scrollbars in print */
+            ::-webkit-scrollbar { display: none; }
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo, useCallback } = React;
+
+        // --- UI Components for replacing alert/confirm ---
+        const Toast = ({ message, type, show, onClose }) => {
+            useEffect(() => {
+                if (show) {
+                    const timer = setTimeout(onClose, 3000);
+                    return () => clearTimeout(timer);
+                }
+            }, [show, onClose]);
+
+            if (!show) return null;
+
+            return (
+                <div className={`fixed top-6 right-6 z-[9999] px-6 py-4 rounded-xl shadow-2xl flex items-center gap-3 animate-fade-in transition-all ${type === 'error' ? 'bg-red-500 text-white' : 'bg-slate-800 text-white'}`}>
+                    <div className="font-bold text-xl">{type === 'error' ? '!' : '✓'}</div>
+                    <span className="font-bold text-lg">{message}</span>
+                </div>
+            );
+        };
+
+        const ConfirmModal = ({ isOpen, title, message, onConfirm, onCancel }) => {
+            if (!isOpen) return null;
+            return (
+                <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-fade-in">
+                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden transform transition-all scale-100">
+                        <div className="p-6 text-center">
+                            <div className="mx-auto bg-red-100 w-16 h-16 rounded-full flex items-center justify-center mb-4">
+                                <Icon name="alert-triangle" size={32} className="text-red-600" />
+                            </div>
+                            <h3 className="text-xl font-bold text-slate-900 mb-2">{title}</h3>
+                            <p className="text-slate-500">{message}</p>
+                        </div>
+                        <div className="flex border-t border-slate-100">
+                            <button onClick={onCancel} className="w-1/2 py-4 text-slate-600 font-bold hover:bg-slate-50 transition-colors active:bg-slate-100">取消</button>
+                            <button onClick={onConfirm} className="w-1/2 py-4 text-red-600 font-bold border-l border-slate-100 hover:bg-red-50 transition-colors active:bg-red-100">確認</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- 修復版 Icon 組件 ---
+        const Icon = ({ name, size = 18, className = "" }) => {
+            const ref = useRef(null);
+            
+            useEffect(() => {
+                const el = ref.current;
+                if(!el || !window.lucide) return;
+                
+                const temp = document.createElement('div');
+                const i = document.createElement('i');
+                i.setAttribute('data-lucide', name);
+                temp.appendChild(i);
+                
+                window.lucide.createIcons({ root: temp });
+                
+                const svg = temp.querySelector('svg');
+                if (svg) {
+                    svg.setAttribute('width', size);
+                    svg.setAttribute('height', size);
+                    if(className) {
+                        const existingClass = svg.getAttribute('class') || '';
+                        svg.setAttribute('class', `${existingClass} ${className}`.trim());
+                    }
+                    el.innerHTML = '';
+                    el.appendChild(svg);
+                }
+            }, [name, size, className]);
+
+            return <span ref={ref} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size, height: size }}></span>;
+        };
+
+        // --- 1. 完整資料庫 ---
+        
+        const D_EXT_POWDER = ["性能檢查", "水壓測試", "失壓", "填充藥劑", "無保持裝置", "無標示裝置", "缺掛勾", "皮管破損", "皮管短缺", "短缺", "握把變形", "設置過高", "鏽蝕"];
+        const D_EXT_CO2 = ["性能檢查", "水壓測試", "失壓", "填充藥劑", "無保持裝置", "無標示裝置", "缺掛勾", "皮管破損", "皮管短缺", "短缺", "握把變形", "設置過高", "鏽蝕"];
+        const D_EXT_BOX = ["鏽蝕", "破損", "短缺", "未保持"];
+        
+        const D_PUMP_COMMON = ["故障", "漏水", "鏽蝕", "短缺"];
+        const D_PUMP_METER = ["故障", "漏水", "鏽蝕", "短缺", "設置錯誤"];
+        const D_PUMP_PANEL = ["控制盤異常"];
+        const D_VALVE_ALARM = ["故障", "漏水", "鏽蝕", "短缺", "制水閥關閉", "無壓力", "無標示裝置", "阻擋"];
+        
+        const D_DETECTOR = ["故障", "短缺", "線路迴路未動作", "鏽蝕", "無電源線路查修", "脫落", "性能障礙", "設置錯誤", "未移報廣播", "未移報警鈴", "訊號未回總機", "未連動排煙閘門", "未連動排煙風機", "未連動排煙閘門及排煙風機", "未連動防煙垂壁", "未連動排煙窗", "斷線", "移設", "新設"];
+        const D_DETECTOR_ADDR = ["故障", "短缺", "線路迴路未動作", "鏽蝕", "無電源線路查修", "脫落", "性能障礙", "設置錯誤", "未移報廣播", "未移報警鈴", "訊號未回總機", "未連動排煙閘門", "未連動排煙風機", "未連動排煙閘門及排煙風機", "未連動防煙垂壁", "未連動排煙窗", "斷線", "移設", "新設"];
+        
+        const D_CIRCUIT_LOOP = ["故障", "短缺", "破損", "無電源線路查修", "斷線"];
+        const D_LIGHT_EXIT = ["故障", "短缺", "破損", "無電源線路查修", "脫落"];
+        const D_LIGHT_EMERGENCY = ["照明燈故障", "照明燈短缺", "照明燈破損", "照明燈無電源線路查修", "新設"];
+        const D_GENERATOR_MAIN = ["無法啟動查修", "啟動馬達故障", "機油泵浦故障", "開關位於停", "停止拉桿不停", "電瓶故障", "啟動異常"];
+
+        const DEFECTS_CIRCUITS_45 = Array.from({length: 45}, (_, i) => `第${i+1}迴路`);
+
+        const DATABASE = {
+            systems: [
+                "滅火設備", "警報設備", "避難逃生設備", "消防搶救上之必要設備"
+            ],
+            equipments: {
+                "滅火設備": ["滅火器設備", "室內消防栓設備", "室外消防栓設備", "自動撒水設備", "水霧滅火設備", "泡沫滅火設備"],
+                "警報設備": ["火警自動警報設備", "緊急廣播設備"],
+                "避難逃生設備": ["標示設備", "避難器具", "緊急照明設備"],
+                "消防搶救上之必要設備": ["連結送水管", "消防專用蓄水池", "排煙設備", "緊急電源插座", "緊急電源設備"]
+            },
+            components: {
+                "滅火器設備": [
+                    "乾粉滅火器10P", "乾粉滅火器20P", "乾粉滅火器50P", "乾粉滅火器放置盒", 
+                    "乾粉滅火器10P帶回", "乾粉滅火器20P帶回", "乾粉滅火器50P帶回",
+                    "CO2滅火器10P", "CO2滅火器20P", "CO2滅火器50P", "CO2滅火器100P", "CO2滅火器放置盒",
+                    "CO2滅火器10P帶回", "CO2滅火器20P帶回", "CO2滅火器50P帶回", "CO2滅火器100P帶回",
+                    "加壓式滅火器10P", "加壓式滅火器20P", "加壓式滅火器30P", "加壓式滅火器放置盒",
+                    "環保氣體滅火器10p_白鐵", "環保氣體滅火器10p_黑鐵"
+                ],
+                "室內消防栓設備": [
+                    "室內栓泵浦", "型號", "室內栓開關位於停", "室內栓主閥", "室內栓壓力桶", "室內栓壓力桶壓力表", "室內栓壓力開關", "室內栓壓力表", "室內栓連成表", "室內栓流量計", "室內栓底閥", "室內栓配管", "室內栓呼水槽", "室內栓浮球", "室內栓逆止閥", "室內栓電壓表", "室內栓電流表", "室內栓過載燈", "室內栓運轉燈", "室內栓缺水燈", "室內栓蜂鳴器", "室內栓電源燈", "室內栓停止燈", "室內栓流量計一次測閘閥", "室內栓流量計二次測閘閥", "室內栓進水閥", "室內栓預備零件", "室內栓泵浦控制盤", "室內栓接地", "室內栓其他", "室內栓報請查修", "室內栓全部",
+                    "室內栓消防水帶", "室內栓水帶1吋半", "室內栓水帶2吋半", "室內栓保型水帶", 
+                    "室內栓瞄子", "室內栓瞄子1吋半",
+                    "室內綜合消防栓箱", "室內綜合消防栓箱體門扣", "室內綜合消防栓箱體門板", "室內綜合消防栓箱體", "室內栓手動報警機", "室內栓警鈴", "室內栓火警標示燈", "室內栓泵浦運轉燈",
+                    "室內栓箱體", "室內栓箱體門扣", "室內栓箱體門板",
+                    "室內栓太平龍頭", "室內栓1吋半太平龍頭", "室內栓2吋半太平龍頭",
+                    "室內栓測試出水口", "室內栓測試出水口標示牌", "室內栓測試出水口閥件", "其他"
+                ],
+                "室外消防栓設備": [
+                    "室外栓泵浦", "型號", "室外栓主閥", "室外栓壓力桶", "室外栓壓力表", "室外栓壓力開關", "室外栓連成表", "室外栓流量計", "室外栓底閥", "室外栓配管", "室外栓呼水槽", "室外栓逆止閥", "室外栓電壓表", "室外栓電流表", "室外栓過載燈", "室外栓運轉燈", "室外栓缺水燈", "室外栓蜂鳴器", "室外栓電源燈", "室外栓停止燈", "室外栓一次測", "室外栓二次測", "室外栓預備零件", "室外栓泵浦控制盤", "室外栓接地", "室外栓其他", "室外栓報請查修",
+                    "室外栓消防水帶", "室外栓水帶2吋半", 
+                    "室外栓瞄子", "瞄子2吋半",
+                    "室外栓箱體", "室外栓箱體門扣", "室外栓箱體門板", "室外栓箱箱體",
+                    "室外綜合消防栓箱", "室外綜合消防栓箱體門扣", "室外綜合消防栓箱體門板", "室外綜合消防栓箱箱體", "室外栓手動報警機", "室外栓警鈴", "室外栓火警標示燈", "室外栓泵浦運轉燈",
+                    "其他"
+                ],
+                "自動撒水設備": [
+                    "撒水泵浦", "型號", "撒水泵浦開關位於停", "撒水泵浦主閥", "撒水泵浦壓力桶", "撒水泵浦壓力桶壓力表", "撒水泵浦壓力開關", "撒水泵浦壓力表", "撒水泵浦連成表", "撒水泵浦流量計", "撒水泵浦底閥", "撒水泵浦配管", "撒水泵浦呼水槽", "撒水泵浦逆止閥", "撒水泵浦電壓表", "撒水泵浦電流表", "撒水泵浦過載燈", "撒水泵浦運轉燈", "撒水泵浦缺水燈", "撒水泵浦蜂鳴器", "撒水泵浦電源燈", "撒水泵浦停止燈", "撒水泵浦流量計一次測閘閥", "撒水泵浦流量計二次測閘閥", "撒水泵浦進水閥", "撒水泵浦預備零件", "撒水泵浦控制盤", "撒水泵浦接地", "撒水泵浦其他", "撒水泵浦報請查修", "撒水泵浦全部",
+                    "撒水自動警報逆止閥", "撒水自動警報逆止閥主體", "撒水自動警報逆止閥壓力開關", "撒水壓力開關限流孔含考克", "撒水蜂鳴器", 
+                    "末端查驗閥", "末端查驗閥壓力表", "末端查驗閥閘閥", "末端查驗閥考克",
+                    "撒水頭", "撒水頭本體", "其他"
+                ],
+                "水霧滅火設備": [
+                    "水霧泵浦", "型號", "水霧泵浦開關位於停", "水霧泵浦主閥", "水霧泵浦壓力桶", "水霧泵浦壓力桶壓力表", "水霧泵浦壓力開關", "水霧泵浦壓力表", "水霧泵浦連成表", "水霧泵浦流量計", "水霧泵浦底閥", "水霧泵浦配管", "水霧泵浦呼水槽", "水霧泵浦逆止閥", "水霧泵浦電壓表", "水霧泵浦電流表", "水霧泵浦過載燈", "水霧泵浦運轉燈", "水霧泵浦缺水燈", "水霧泵浦蜂鳴器", "水霧泵浦電源燈", "水霧泵浦停止燈", "水霧泵浦流量計一次測閘閥", "水霧泵浦流量計二次測閘閥", "水霧泵浦進水閥", "水霧泵浦預備零件", "水霧泵浦控制盤", "水霧泵浦接地", "水霧泵浦其他", "水霧泵浦報請查修", "水霧泵浦全部", "水霧泵浦標示貼紙",
+                    "水霧頭", "水霧頭本體", "水霧一齊開放閥", "其他"
+                ],
+                "泡沫滅火設備": [
+                    "泡沫泵浦", "型號", "泡沫泵浦開關位於停", "泡沫泵浦主閥", "泡沫泵浦壓力桶", "泡沫泵浦壓力桶壓力表", "泡沫泵浦壓力開關", "泡沫泵浦壓力表", "泡沫泵浦連成表", "泡沫泵浦流量計", "泡沫泵浦底閥", "泡沫泵浦配管", "泡沫泵浦呼水槽", "泡沫泵浦逆止閥", "泡沫泵浦電壓表", "泡沫泵浦電流表", "泡沫泵浦過載燈", "泡沫泵浦運轉燈", "泡沫泵浦缺水燈", "泡沫泵浦蜂鳴器", "泡沫泵浦電源燈", "泡沫泵浦停止燈", "泡沫泵浦流量計一次測閘閥", "泡沫泵浦流量計二次測閘閥", "泡沫泵浦進水閥", "泡沫原液槽一二次側閘閥", "泡沫原液槽排水閥", "泡沫泵浦預備零件", "泡沫泵浦控制盤", "泡沫泵浦接地", "泡沫泵浦其他", "泡沫泵浦報請查修", "囊袋", "泡沫泵浦全部",
+                    "泡沫頭", "泡沫頭本體", 
+                    "泡沫一齊開放閥", "泡沫一齊開放閥主體", "泡沫一齊開放閥一二次側閘閥",
+                    "泡沫手動啟動裝置", "泡沫手動啟動開關盒子", "泡沫手動啟動開關考克", "泡沫手動啟動開關排放管",
+                    "泡沫自動警報逆止閥", "泡沫自動警報逆止閥主體", "泡沫自動警報逆止閥壓力開關", "泡沫壓力開關限流孔含考克", "泡沫蜂鳴器", "泡沫二次測壓力表",
+                    "其他"
+                ],
+                "火警自動警報設備": [
+                    "受信總機", "型號", "火警分區圖", "受信總機機板查修", "開關類", "電壓表", "預備零件", "繼電器", "表示燈", "通話裝置", "結線接續", "接地", "附屬裝置", "火災表示", "迴路導通", "蓄電池", "充電裝置", "迴路標示", "總機主體",
+                    "探測器", "偵煙式探測器", "定址式偵煙探測器", "差動式探測器", "定址式差動探測器", "火焰式探測器", "定址式火焰探測器", "定溫式探測器", "定址式定溫探測器", "對照式探測器", "定址式對照式探測器", "空氣管式探測器", "偵煙住警器探測器", "定溫住警器探測器",
+                    "火警綜合盤", "火警綜合盤主體", "手動報警機", "火警標示燈", "火警警鈴",
+                    "中繼器", "中繼器缺失",
+                    "迴路斷線", "誤動作", "未警戒", "其他"
+                ],
+                "緊急廣播設備": [
+                    "廣播主機", "型號", "廣播主機機板查修", "廣播主機蓄電池", "廣播主機充電裝置", "迴路查修", "廣播主機預備零件", "廣播主機標示燈", "廣播主機電壓表", "廣播主機火警移報", "廣播主機遮斷功能", "廣播主機麥克風", "廣播主機接地",
+                    "揚聲器", "壁掛式揚聲器", "崁頂式揚聲器", "吸頂式揚聲器", "號角型揚聲器", "其他"
+                ],
+                "標示設備": [
+                    "方向指示燈",
+                    "單面右向C級1比1", "單面右向B級1比1", "單面右向A級1比1", "單面右向C級1比3", "單面右向B級1比3", "單面右向A級1比3",
+                    "單面左向C級1比1", "單面左向B級1比1", "單面左向A級1比1", "單面左向C級1比3", "單面左向B級1比3", "單面左向A級1比3",
+                    "單面雙向C級1比1", "單面雙向B級1比1", "單面雙向A級1比1", "單面雙向C級1比3", "單面雙向B級1比3", "單面雙向A級1比3",
+                    "雙面單向C級1比1", "雙面單向B級1比1", "雙面單向A級1比1", "雙面單向C級1比3", "雙面單向B級1比3", "雙面單向A級1比3",
+                    "雙面雙向C級1比1", "雙面雙向B級1比1", "雙面雙向A級1比1", "雙面雙向C級1比3", "雙面雙向B級1比3", "雙面雙向A級1比3",
+                    "出口指示燈",
+                    "出口燈C級1比1", "出口燈C級1比3", "出口燈B級1比1", "出口燈B級1比3", "出口燈A級1比1", "出口燈A級1比3",
+                    "方向指示牌",
+                    "右向C級1比1", "右向C級1比3", "左向C級1比1", "左向C級1比3", "雙向C級1比1", "雙向C級1比3",
+                    "右向B級1比1", "右向B級1比3", "左向B級1比1", "左向B級1比3", "雙向B級1比1", "雙向B級1比3",
+                    "出口指示牌",
+                    "C級1比1", "C級1比3", "其他"
+                ],
+                "避難器具": [
+                    "緩降機", "緩降機主體型號", "緩降機主體",
+                    "緩降機收納盒", "緩降機收納盒型號", "緩降機收納盒本體",
+                    "緩降機落地架", "落地架主體型號", "一般落地架", "白鐵落地架",
+                    "避難梯", "避難梯主體型號", "避難梯主體",
+                    "避難器具指示燈", "避難器具燈1比3",
+                    "其他"
+                ],
+                "緊急照明設備": [
+                    "照明燈", "壁掛照明燈", "崁頂照明燈", "吸頂式照明燈",
+                    "防爆照明燈", "防爆壁掛照明燈", "防爆崁頂照明燈", "防爆吸頂式照明燈", "其他"
+                ],
+                "連結送水管": ["送水口", "送水口標示牌", "送水口閥件", "其他"],
+                "消防專用蓄水池": ["蓄水池採水口", "採水口標示牌", "採水口閥件", "採水口防護蓋", "採水口遠隔啟動裝置", "紅色啟動表示燈", "通話聯絡裝置",
+                    "採水泵浦", "型號", "採水泵浦主閥", "採水泵浦開關位於停", "採水泵浦壓力表", "採水泵浦連成表", "採水泵浦流量計", "採水泵浦底閥", "採水泵浦配管", "採水泵浦呼水槽", "採水泵浦逆止閥", "採水泵浦電壓表", "採水泵浦電流表", "採水泵浦過載燈", "採水泵浦運轉燈", "採水泵浦缺水燈", "採水泵浦蜂鳴器", "採水泵浦電源燈", "採水泵浦停止燈", "採水泵浦流量計一次測閘閥", "採水泵浦流量計二次測閘閥", "採水泵浦進水閥", "採水泵浦預備零件", "採水泵浦接地", "採水泵浦其他", "採水泵浦報請查修", "採水泵補全部",
+                    "其他"
+                ],
+                "排煙設備": [
+                    "排煙窗", "排煙連桿", "排煙窗本體",
+                    "排煙閘門", "閘門馬達", "閘門本體", "閘門線路迴路", "排煙閘門標示牌",
+                    "排煙控制盤", "排煙控制盤線路", "排煙控制盤本體",
+                    "活動式防煙垂壁", "活動式垂壁本體", "活動式垂壁線路",
+                    "固定式防煙垂壁", "固定式垂壁本體",
+                    "排煙手動啟動裝置", "手動啟動開關", "排煙手動開關標示牌",
+                    "排煙風機", "風機本體", "風機控制盤", "風機線路迴路", "型號", "風管",
+                    "其他"
+                ],
+                "緊急電源插座": ["緊急電源插座表示燈", "緊急電源插座保護箱", "其他"],
+                "緊急電源設備": [
+                    "發電機主體缺失", "油槽缺失", "ATS自動轉換系統缺失", "蓄電池", "外掛式充電裝置缺失", "蓄電池故障",
+                    "其他"
+                ]
+            },
+            defects: {
+                // 滅火器
+                "乾粉滅火器10P": D_EXT_POWDER, "乾粉滅火器20P": D_EXT_POWDER, "乾粉滅火器50P": D_EXT_POWDER.filter(i=>i!=="設置過高"),
+                "乾粉滅火器10P帶回": D_EXT_POWDER.filter(i=>i!=="設置過高"), "乾粉滅火器20P帶回": D_EXT_POWDER.filter(i=>i!=="設置過高"), "乾粉滅火器50P帶回": D_EXT_POWDER.filter(i=>i!=="設置過高"),
+                "乾粉滅火器放置盒": D_EXT_BOX,
+                "CO2滅火器10P": D_EXT_CO2, "CO2滅火器20P": D_EXT_CO2, "CO2滅火器50P": D_EXT_CO2.filter(i=>i!=="設置過高"), "CO2滅火器100P": D_EXT_CO2.filter(i=>i!=="設置過高"),
+                "CO2滅火器10P帶回": D_EXT_CO2.filter(i=>i!=="設置過高"), "CO2滅火器20P帶回": D_EXT_CO2.filter(i=>i!=="設置過高"), "CO2滅火器50P帶回": D_EXT_CO2.filter(i=>i!=="設置過高"), "CO2滅火器100P帶回": D_EXT_CO2.filter(i=>i!=="設置過高"),
+                "CO2滅火器放置盒": ["鏽蝕", "破損", "短缺"],
+                "加壓式滅火器10P": D_EXT_POWDER, "加壓式滅火器20P": D_EXT_POWDER, "加壓式滅火器30P": D_EXT_POWDER.filter(i=>i!=="設置過高"),
+                "加壓式滅火器放置盒": ["鏽蝕", "破損", "短缺"],
+                "環保氣體滅火器10p_白鐵": D_EXT_POWDER, "環保氣體滅火器10p_黑鐵": D_EXT_POWDER,
+
+                // 室內栓
+                "室內栓開關位於停": ["未定位"],
+                "室內栓主閥": D_PUMP_COMMON, "室內栓壓力桶": ["故障", "漏水", "鏽蝕", "短缺", "失壓"], "室內栓壓力桶壓力表": D_PUMP_COMMON,
+                "室內栓壓力開關": D_PUMP_COMMON, "室內栓壓力表": D_PUMP_COMMON, "室內栓連成表": D_PUMP_COMMON,
+                "室內栓流量計": D_PUMP_METER, "室內栓底閥": D_PUMP_COMMON, "室內栓配管": D_PUMP_COMMON, "室內栓呼水槽": D_PUMP_COMMON,
+                "室內栓浮球": ["故障"], "室內栓逆止閥": D_PUMP_COMMON,
+                "室內栓電壓表": D_PUMP_COMMON, "室內栓電流表": D_PUMP_COMMON, "室內栓過載燈": D_PUMP_COMMON, "室內栓運轉燈": D_PUMP_COMMON, "室內栓缺水燈": D_PUMP_COMMON, "室內栓蜂鳴器": D_PUMP_COMMON, "室內栓電源燈": D_PUMP_COMMON, "室內栓停止燈": D_PUMP_COMMON,
+                "室內栓流量計一次測閘閥": D_PUMP_COMMON, "室內栓流量計二次測閘閥": D_PUMP_COMMON, "室內栓進水閥": ["故障", "漏水", "鏽蝕", "短缺", "無水源"],
+                "室內栓預備零件": D_PUMP_COMMON, "室內栓泵浦控制盤": D_PUMP_PANEL, "室內栓接地": D_PUMP_COMMON, "室內栓其他": ["停止鈕故障", "無過載不停"],
+                "室內栓全部": ["性能不足", "性能過高", "無名牌"],
+                "室內栓水帶1吋半": ["水帶1-1/2\"需做耐壓試驗", "水帶1-1/2\"老化", "水帶1-1/2\"短缺", "快速接頭故障", "破損", "水帶廢棄物處理"],
+                "室內栓水帶2吋半": ["水帶2-1/2\"需做耐壓試驗", "水帶2-1/2\"老化", "水帶2-1/2\"短缺"],
+                "室內栓保型水帶": ["水帶1-1/3\"需做耐壓試驗", "水帶1-1/3\"老化", "水帶1-1/3\"短缺"],
+                "室內栓瞄子1吋半": D_PUMP_COMMON,
+                "室內綜合消防栓箱體門扣": ["故障", "漏水", "鏽蝕", "短缺", "無標示裝置"],
+                "室內綜合消防栓箱體門板": D_PUMP_COMMON, "室內綜合消防栓箱體": ["故障", "漏水", "鏽蝕", "破損", "短缺", "阻擋"],
+                "室內栓手動報警機": ["故障", "線路迴路未動作"], "室內栓箱體門扣": D_PUMP_COMMON, "室內栓箱體門板": D_PUMP_COMMON,
+                "室內栓1吋半太平龍頭": D_PUMP_COMMON, "室內栓2吋半太平龍頭": D_PUMP_COMMON,
+                "室內栓測試出水口標示牌": ["故障", "漏水", "鏽蝕", "短缺", "標示不清"], "室內栓測試出水口閥件": D_PUMP_COMMON,
+
+                // 室外栓 (大部分重複使用 Common)
+                "室外栓主閥": D_PUMP_COMMON, "室外栓壓力桶": D_PUMP_COMMON, "室外栓壓力開關": D_PUMP_COMMON, "室外栓壓力表": D_PUMP_COMMON, "室外栓連成表": D_PUMP_COMMON, "室外栓流量計": D_PUMP_METER,
+                "室外栓底閥": D_PUMP_COMMON, "室外栓配管": D_PUMP_COMMON, "室外栓呼水槽": D_PUMP_COMMON, "室外栓逆止閥": D_PUMP_COMMON,
+                "室外栓電壓表": D_PUMP_COMMON, "室外栓電流表": D_PUMP_COMMON, "室外栓過載燈": D_PUMP_COMMON, "室外栓運轉燈": D_PUMP_COMMON, "室外栓缺水燈": D_PUMP_COMMON, "室外栓蜂鳴器": D_PUMP_COMMON, "室外栓電源燈": D_PUMP_COMMON, "室外栓停止燈": D_PUMP_COMMON,
+                "室外栓一次測": D_PUMP_COMMON, "室外栓二次測": D_PUMP_COMMON, "室外栓預備零件": D_PUMP_COMMON, "室外栓泵浦控制盤": D_PUMP_PANEL, "室外栓接地": D_PUMP_COMMON,
+                "室外栓水帶2吋半": ["水帶2-1/2\"需做耐壓試驗", "水帶2-1/2\"老化", "水帶2-1/2\"短缺", "水帶廢棄物處理"],
+                "室外栓箱體門扣": D_PUMP_COMMON, "室外栓箱體門板": D_PUMP_COMMON, "室外栓箱箱體": ["故障", "漏水", "鏽蝕", "破損", "短缺", "阻擋"],
+                "室外綜合消防栓箱體門扣": D_PUMP_COMMON, "室外綜合消防栓箱體門板": D_PUMP_COMMON, "室外綜合消防栓箱體": D_PUMP_COMMON,
+                "室外栓手動報警機": ["故障", "漏水", "鏽蝕", "短缺", "線路迴路未動作", "新設"], "室外栓警鈴": D_PUMP_COMMON, "室外栓火警標示燈": D_PUMP_COMMON, "室外栓泵浦運轉燈": D_PUMP_COMMON,
+
+                // 撒水
+                "撒水泵浦開關位於停": ["未定位"], "撒水泵浦主閥": D_PUMP_COMMON, "撒水泵浦壓力桶": ["故障", "漏水", "鏽蝕", "短缺", "失壓"], "撒水泵浦壓力桶壓力表": D_PUMP_COMMON,
+                "撒水泵浦壓力開關": D_PUMP_COMMON, "撒水泵浦壓力表": D_PUMP_COMMON, "撒水泵浦連成表": D_PUMP_COMMON, "撒水泵浦流量計": D_PUMP_METER,
+                "撒水泵浦底閥": D_PUMP_COMMON, "撒水泵浦配管": D_PUMP_COMMON, "撒水泵浦呼水槽": D_PUMP_COMMON, "撒水泵浦逆止閥": D_PUMP_COMMON,
+                "撒水泵浦電壓表": D_PUMP_COMMON, "撒水泵浦電流表": D_PUMP_COMMON, "撒水泵浦過載燈": D_PUMP_COMMON, "撒水泵浦運轉燈": D_PUMP_COMMON, "撒水泵浦缺水燈": D_PUMP_COMMON, "撒水泵浦蜂鳴器": D_PUMP_COMMON, "撒水泵浦電源燈": D_PUMP_COMMON, "撒水泵浦停止燈": D_PUMP_COMMON,
+                "撒水泵浦流量計一次測閘閥": D_PUMP_COMMON, "撒水泵浦流量計二次測閘閥": D_PUMP_COMMON, "撒水泵浦進水閥": ["故障", "漏水", "鏽蝕", "短缺", "無水源"],
+                "撒水泵浦預備零件": D_PUMP_COMMON, "撒水泵浦控制盤": D_PUMP_PANEL, "撒水泵浦接地": D_PUMP_COMMON, "撒水泵浦全部": ["性能不足", "性能過高", "無名牌"],
+                "撒水自動警報逆止閥主體": D_VALVE_ALARM, "撒水自動警報逆止閥壓力開關": D_PUMP_COMMON, "撒水壓力開關限流孔含考克": D_PUMP_COMMON, "撒水蜂鳴器": D_PUMP_COMMON,
+                "末端查驗閥壓力表": D_PUMP_COMMON, "末端查驗閥": ["無標示裝置", "阻擋"], "末端查驗閥閘閥": D_PUMP_COMMON, "末端查驗閥考克": D_PUMP_COMMON,
+                "撒水頭本體": ["故障", "漏水", "鏽蝕", "短缺", "防護版短缺", "放射障礙"],
+
+                // 水霧
+                "水霧泵浦開關位於停": ["未定位"], "水霧泵浦主閥": D_PUMP_COMMON, "水霧泵浦壓力桶": D_PUMP_COMMON, "水霧泵浦壓力桶壓力表": D_PUMP_COMMON,
+                "水霧泵浦壓力開關": D_PUMP_COMMON, "水霧泵浦壓力表": D_PUMP_COMMON, "水霧泵浦連成表": D_PUMP_COMMON, "水霧泵浦流量計": D_PUMP_METER,
+                "水霧泵浦底閥": D_PUMP_COMMON, "水霧泵浦配管": D_PUMP_COMMON, "水霧泵浦呼水槽": D_PUMP_COMMON, "水霧泵浦逆止閥": D_PUMP_COMMON,
+                "水霧泵浦電壓表": D_PUMP_COMMON, "水霧泵浦電流表": D_PUMP_COMMON, "水霧泵浦過載燈": D_PUMP_COMMON, "水霧泵浦運轉燈": D_PUMP_COMMON, "水霧泵浦缺水燈": D_PUMP_COMMON, "水霧泵浦蜂鳴器": D_PUMP_COMMON, "水霧泵浦電源燈": D_PUMP_COMMON, "水霧泵浦停止燈": D_PUMP_COMMON,
+                "水霧泵浦流量計一次測閘閥": D_PUMP_COMMON, "水霧泵浦流量計二次測閘閥": D_PUMP_COMMON, "水霧泵浦進水閥": ["故障", "漏水", "鏽蝕", "短缺", "無水源"],
+                "水霧泵浦預備零件": D_PUMP_COMMON, "水霧泵浦控制盤": D_PUMP_PANEL, "水霧泵浦接地": D_PUMP_COMMON, "水霧泵浦全部": ["性能不足", "性能過高", "無名牌"], "水霧泵浦標示貼紙": ["短缺"],
+                "水霧頭本體": ["故障", "漏水", "鏽蝕", "短缺", "變形", "放射障礙", "短缺"],
+
+                // 泡沫
+                "泡沫泵浦開關位於停": ["未定位"], "泡沫泵浦主閥": D_PUMP_COMMON, "泡沫泵浦壓力桶": D_PUMP_COMMON, "泡沫泵浦壓力桶壓力表": D_PUMP_COMMON,
+                "泡沫泵浦壓力開關": D_PUMP_COMMON, "泡沫泵浦壓力表": D_PUMP_COMMON, "泡沫泵浦連成表": D_PUMP_COMMON, "泡沫泵浦流量計": D_PUMP_METER,
+                "泡沫泵浦底閥": D_PUMP_COMMON, "泡沫泵浦配管": D_PUMP_COMMON, "泡沫泵浦呼水槽": D_PUMP_COMMON, "泡沫泵浦逆止閥": D_PUMP_COMMON,
+                "泡沫泵浦電壓表": D_PUMP_COMMON, "泡沫泵浦電流表": D_PUMP_COMMON, "泡沫泵浦過載燈": D_PUMP_COMMON, "泡沫泵浦運轉燈": D_PUMP_COMMON, "泡沫泵浦缺水燈": D_PUMP_COMMON, "泡沫泵浦蜂鳴器": D_PUMP_COMMON, "泡沫泵浦電源燈": D_PUMP_COMMON, "泡沫泵浦停止燈": D_PUMP_COMMON,
+                "泡沫泵浦流量計一次測閘閥": D_PUMP_COMMON, "泡沫泵浦流量計二次測閘閥": D_PUMP_COMMON, "泡沫泵浦進水閥": ["故障", "漏水", "鏽蝕", "短缺", "無水源"],
+                "泡沫原液槽一二次側閘閥": ["故障", "未定位"], "泡沫原液槽排水閥": ["故障", "漏水", "鏽蝕", "短缺", "需配管"],
+                "泡沫泵浦預備零件": D_PUMP_COMMON, "泡沫泵浦控制盤": D_PUMP_PANEL, "泡沫泵浦接地": D_PUMP_COMMON,
+                "囊袋": ["原液量不足", "破損"], "泡沫泵浦全部": ["性能不足", "性能過高", "無名牌"],
+                "泡沫頭本體": ["故障", "漏水", "鏽蝕", "短缺", "變形", "放射障礙"],
+                "泡沫一齊開放閥主體": D_PUMP_COMMON, "泡沫一齊開放閥一二次側閘閥": ["故障", "漏水", "鏽蝕", "短缺", "未定位"],
+                "泡沫手動啟動開關盒子": ["故障", "鏽蝕", "短缺", "變形", "鬆脫"], "泡沫手動啟動開關考克": D_PUMP_COMMON, "泡沫手動啟動開關排放管": ["故障", "漏水", "鏽蝕", "短缺", "變形", "鬆脫"],
+                "泡沫自動警報逆止閥主體": D_VALVE_ALARM, "泡沫自動警報逆止閥壓力開關": D_PUMP_COMMON, "泡沫壓力開關限流孔含考克": D_PUMP_COMMON, "泡沫蜂鳴器": D_PUMP_COMMON, "泡沫二次測壓力表": ["故障", "鏽蝕", "短缺"],
+
+                // 火警
+                "火警分區圖": ["短缺", "未符合現況"], "受信總機機板查修": ["詳備註"], "開關類": ["故障", "短缺", "破損", "無電源線路查修"],
+                "電壓表": ["故障", "短缺", "破損", "無電源線路查修"], "預備零件": ["故障", "短缺", "破損", "無電源線路查修"], "繼電器": ["故障", "短缺", "破損", "無電源線路查修"],
+                "表示燈": ["故障", "短缺", "破損", "無電源線路查修"], "通話裝置": ["故障", "短缺", "破損", "無電源線路查修"], "結線接續": ["故障", "短缺", "破損", "無電源線路查修"],
+                "接地": ["故障", "短缺", "破損", "無電源線路查修"], "附屬裝置": ["故障", "短缺", "破損", "無電源線路查修"],
+                "火災表示": ["故障", "短缺", "破損", "無電源線路查修", "點位隔離", "點位失誤", "指撥開關未定位"],
+                "迴路導通": ["故障", "短缺", "破損", "無電源線路查修"], "蓄電池": ["故障型號", "短缺型號", "破損型號", "無電源線路查修型號", "蓄電池故障"],
+                "充電裝置": ["故障", "短缺", "破損", "無電源線路查修"], "迴路標示": ["與現場標示不符"], "總機主體": ["阻擋"],
+                "偵煙式探測器": D_DETECTOR, "定址式偵煙探測器": D_DETECTOR_ADDR, "差動式探測器": D_DETECTOR.filter(x => !["未連動排煙閘門", "未連動排煙風機", "未連動排煙閘門及排煙風機", "未連動防煙垂壁", "未連動排煙窗"].includes(x)),
+                "定址式差動探測器": D_DETECTOR_ADDR.filter(x => !["未連動排煙閘門", "未連動排煙風機", "未連動排煙閘門及排煙風機", "未連動防煙垂壁", "未連動排煙窗"].includes(x)),
+                "火焰式探測器": D_DETECTOR, "定址式火焰探測器": D_DETECTOR_ADDR, "定溫式探測器": D_DETECTOR, "定址式定溫探測器": D_DETECTOR_ADDR,
+                "對照式探測器": D_DETECTOR, "定址式對照式探測器": D_DETECTOR_ADDR, "空氣管式探測器": D_DETECTOR,
+                "偵煙住警器探測器": ["故障", "短缺", "線路迴路未動作", "鏽蝕", "無電源線路查修", "脫落", "性能障礙", "設置錯誤", "斷線", "移設", "新設"],
+                "定溫住警器探測器": ["故障", "短缺", "線路迴路未動作", "鏽蝕", "無電源線路查修", "脫落", "性能障礙", "設置錯誤", "斷線", "移設", "新設"],
+                "火警綜合盤主體": ["鏽蝕", "短缺", "破損", "無電源線路查修", "線路迴路未動作", "阻擋", "新設"],
+                "手動報警機": ["故障", "短缺", "破損", "無電源線路查修", "訊號未回總機", "線路迴路未動作", "移設", "新設"],
+                "火警標示燈": ["故障", "短缺", "破損", "無電源線路查修", "線路迴路未動作", "移設"],
+                "火警警鈴": ["故障", "短缺", "破損", "無電源線路查修", "線路迴路未動作"],
+                "中繼器缺失": ["故障", "線路迴路未動作", "短缺", "無電源線路查修"],
+                "迴路斷線": DEFECTS_CIRCUITS_45, "誤動作": DEFECTS_CIRCUITS_45,
+
+                // 廣播
+                "廣播主機機板查修": ["詳備註"], "廣播主機蓄電池": ["故障", "短缺", "破損", "無電源線路查修"], "廣播主機充電裝置": ["故障", "短缺", "破損", "無電源線路查修"],
+                "迴路查修": DEFECTS_CIRCUITS_45, "廣播主機預備零件": ["故障", "短缺", "破損", "無電源線路查修"], "廣播主機標示燈": ["故障", "短缺", "破損", "無電源線路查修"],
+                "廣播主機電壓表": ["故障", "短缺", "破損", "無電源線路查修"], "廣播主機火警移報": ["故障", "短缺", "破損", "無電源線路查修"],
+                "廣播主機遮斷功能": ["未遮斷廣播", "未遮斷警鈴", "未遮斷廣播及警鈴"], "廣播主機麥克風": ["故障", "短缺", "破損", "無電源線路查修", "無音壓輸出"], "廣播主機接地": ["故障", "短缺", "破損", "無電源線路查修"],
+                "壁掛式揚聲器": ["故障", "短缺", "破損", "無電源線路查修", "線路迴路未動作", "脫落", "新設"],
+                "崁頂式揚聲器": ["故障", "短缺", "破損", "無電源線路查修", "線路迴路未動作", "脫落", "新設"],
+                "吸頂式揚聲器": ["故障", "短缺", "破損", "無電源線路查修", "線路迴路未動作", "脫落", "新設"],
+                "號角型揚聲器": ["故障", "短缺", "破損", "無電源線路查修", "線路迴路未動作", "脫落", "新設"],
+
+                // 標示
+                "單面右向C級1比1": D_LIGHT_EXIT, "單面右向B級1比1": D_LIGHT_EXIT, "單面右向A級1比1": D_LIGHT_EXIT,
+                "單面右向C級1比3": D_LIGHT_EXIT, "單面右向B級1比3": D_LIGHT_EXIT, "單面右向A級1比3": D_LIGHT_EXIT,
+                "單面左向C級1比1": D_LIGHT_EXIT, "單面左向B級1比1": D_LIGHT_EXIT, "單面左向A級1比1": D_LIGHT_EXIT,
+                "單面左向C級1比3": D_LIGHT_EXIT, "單面左向B級1比3": D_LIGHT_EXIT, "單面左向A級1比3": D_LIGHT_EXIT,
+                "單面雙向C級1比1": D_LIGHT_EXIT, "單面雙向B級1比1": D_LIGHT_EXIT, "單面雙向A級1比1": D_LIGHT_EXIT,
+                "單面雙向C級1比3": D_LIGHT_EXIT, "單面雙向B級1比3": D_LIGHT_EXIT, "單面雙向A級1比3": D_LIGHT_EXIT,
+                "雙面單向C級1比1": D_LIGHT_EXIT, "雙面單向B級1比1": D_LIGHT_EXIT, "雙面單向A級1比1": D_LIGHT_EXIT,
+                "雙面單向C級1比3": D_LIGHT_EXIT, "雙面單向B級1比3": D_LIGHT_EXIT, "雙面單向A級1比3": D_LIGHT_EXIT,
+                "雙面雙向C級1比1": D_LIGHT_EXIT, "雙面雙向B級1比1": D_LIGHT_EXIT, "雙面雙向A級1比1": D_LIGHT_EXIT,
+                "雙面雙向C級1比3": D_LIGHT_EXIT, "雙面雙向B級1比3": D_LIGHT_EXIT, "雙面雙向A級1比3": D_LIGHT_EXIT,
+                "出口燈C級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "出口燈C級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "出口燈B級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "出口燈B級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "出口燈A級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "出口燈A級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "右向C級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "右向C級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "左向C級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "左向C級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "雙向C級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "雙向C級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "右向B級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "右向B級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "左向B級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "左向B級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "雙向B級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "雙向B級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+                "C級1比1": ["故障", "短缺", "破損", "無電源線路查修"], "C級1比3": ["故障", "短缺", "破損", "無電源線路查修"],
+
+                // 照明
+                "壁掛照明燈": D_LIGHT_EMERGENCY, "崁頂照明燈": D_LIGHT_EMERGENCY, "吸頂式照明燈": D_LIGHT_EMERGENCY,
+                "防爆壁掛照明燈": D_LIGHT_EMERGENCY, "防爆崁頂照明燈": D_LIGHT_EMERGENCY, "防爆吸頂式照明燈": D_LIGHT_EMERGENCY,
+
+                // 送水管
+                "送水口標示牌": ["故障", "漏水", "鏽蝕", "短缺"], "送水口閥件": D_PUMP_COMMON,
+                
+                // 蓄水池
+                "採水口標示牌": D_PUMP_COMMON, "採水口閥件": D_PUMP_COMMON, "採水口防護蓋": D_PUMP_COMMON, 
+                "採水口遠隔啟動裝置": ["故障", "線路迴路未動作", "無電源線路查修"], "紅色啟動表示燈": ["故障", "線路迴路未動作", "無電源線路查修"], "通話聯絡裝置": ["故障", "線路迴路未動作", "無電源線路查修"],
+                "採水泵浦主閥": D_PUMP_COMMON, "採水泵浦開關位於停": ["未定位"], "採水泵浦壓力表": D_PUMP_COMMON, "採水泵浦連成表": D_PUMP_COMMON,
+                "採水泵浦流量計": D_PUMP_METER, "採水泵浦底閥": D_PUMP_COMMON, "採水泵浦配管": D_PUMP_COMMON, "採水泵浦呼水槽": D_PUMP_COMMON,
+                "採水泵浦逆止閥": D_PUMP_COMMON, "採水泵浦電壓表": D_PUMP_COMMON, "採水泵浦電流表": D_PUMP_COMMON, "採水泵浦過載燈": D_PUMP_COMMON, "採水泵浦運轉燈": D_PUMP_COMMON, "採水泵浦缺水燈": D_PUMP_COMMON, "採水泵浦蜂鳴器": D_PUMP_COMMON, "採水泵浦電源燈": D_PUMP_COMMON, "採水泵浦停止燈": D_PUMP_COMMON,
+                "採水泵浦流量計一次測閘閥": D_PUMP_COMMON, "採水泵浦流量計二次測閘閥": D_PUMP_COMMON, "採水泵浦進水閥": ["故障", "漏水", "鏽蝕", "短缺", "無水源"],
+                "採水泵浦預備零件": D_PUMP_COMMON, "採水泵浦接地": D_PUMP_COMMON, "採水泵浦其他": D_PUMP_COMMON, "採水泵補全部": ["性能不足", "性能過高", "無名牌"],
+
+                // 排煙
+                "排煙連桿": ["故障", "漏水", "鏽蝕", "短缺", "無電源線路查修"], "排煙窗本體": ["故障", "漏水", "鏽蝕", "短缺", "變形"],
+                "閘門馬達": ["故障", "漏水", "鏽蝕", "無電源線路查修", "線路迴路未動作(24V無電源線路查修)", "線路迴路未動作(110V無電源線路查修)"],
+                "閘門本體": ["故障", "鏽蝕", "風量不足", "線路迴路未動作(24V無電源線路查修)", "線路迴路未動作(110V無電源線路查修)", "未開啟", "尺寸"],
+                "閘門線路迴路": ["線路迴路未動作"], "排煙閘門標示牌": ["短缺", "破損"],
+                "排煙控制盤線路": ["故障", "線路迴路未動作", "短缺", "破損", "需加延遲裝置"], "排煙控制盤本體": ["故障", "線路迴路未動作", "鏽蝕", "機件故障"],
+                "活動式垂壁本體": ["鏽蝕", "短缺"], "活動式垂壁線路": ["線路迴路未動作", "無電源線路查修"],
+                "手動啟動開關": ["線路迴路未動作", "故障", "短缺"], "排煙手動開關標示牌": ["短缺", "破損"],
+                "風機本體": ["尺寸", "反轉", "故障"], "風機控制盤": ["線路迴路未動作"], "風機線路迴路": ["線路迴路未動作"], "風管": ["破損", "結露"],
+                "固定式垂壁本體": ["短缺", "破損"],
+
+                // 緊急電源插座
+                "緊急電源插座表示燈": ["故障", "漏水", "鏽蝕", "短缺"], "緊急電源插座保護箱": ["故障", "漏水", "鏽蝕", "短缺"],
+
+                // 緊急電源設備
+                "發電機主體缺失": D_GENERATOR_MAIN, "油槽缺失": ["油量不足2/3", "油槽鏽蝕", "液位管標示不清"],
+                "ATS自動轉換系統缺失": ["故障", "線路迴路未動作", "開關未定位"], "蓄電池": ["型號", "故障"],
+                "外掛式充電裝置缺失": ["故障", "新設110V", "新設220V"], "蓄電池故障": ["無電瓶液"],
+
+                // 避難器具
+                "緩降機主體": ["故障", "鏽蝕", "短缺", "長度不足", "長度過長", "無操作標示", "下降空間障礙", "操作障礙"],
+                "緩降機收納盒本體": ["故障", "鏽蝕", "短缺"],
+                "一般落地架": ["故障", "鏽蝕", "短缺", "臂長不足", "底座鏽蝕", "性能障礙", "底座鬆脫", "插銷短缺", "操作障礙"],
+                "白鐵落地架": ["故障", "鏽蝕", "短缺", "臂長不足", "底座鏽蝕", "性能障礙", "底座鬆脫", "插銷短缺", "操作障礙"],
+                "避難梯主體": ["故障", "鏽蝕", "短缺", "鬆脫"],
+                "避難器具燈1比3": ["故障", "短缺", "無電源線路查修"],
+
+                "default": ["故障", "鏽蝕", "短缺", "變形", "漏水", "不亮", "性能不足", "外觀破損", "未依規定設置", "無名牌/標示", "功能異常", "壓力不足", "藥劑過期", "皮管龜裂", "插梢脫落"]
+            }
+        };
+
+        const getComponents = (eq) => DATABASE.components[eq] || [`${eq} (一般)`];
+        const getDefects = (comp) => {
+            if (DATABASE.defects[comp]) return DATABASE.defects[comp];
+            if (comp.includes("迴路")) return ["故障", "短缺", "破損", "無電源線路查修", "斷線"];
+            return DATABASE.defects["default"];
+        };
+        
+        const getRegulation = (defect) => {
+            if (defect.includes("壓力")) return "設置標準第38條：壓力錶指針應在綠色範圍內。";
+            if (defect.includes("過期")) return "認可基準：應依效期更換。";
+            if (defect.includes("鏽蝕")) return "檢修基準：不得有變形、腐蝕等缺陷。";
+            if (defect.includes("不亮")) return "設置標準：應保持不熄滅。";
+            if (defect.includes("故障")) return "檢修基準：設備應保持正常機能。";
+            if (defect.includes("斷線")) return "檢修基準：迴路應保持導通。";
+            if (defect.includes("停") || defect.includes("定位")) return "檢修基準：開關應保持在自動位置。";
+            if (defect.includes("耐壓")) return "檢修基準：水帶應定期進行耐壓試驗。";
+            if (defect.includes("短缺")) return "設置標準：設備數量或配件應符合規定。";
+            return "";
+        };
+
+        // --- 獨立組件區 ---
+
+        const SignaturePad = ({ onSave, onClear }) => {
+            const canvasRef = useRef(null);
+            useEffect(() => {
+                const canvas = canvasRef.current;
+                const ctx = canvas.getContext('2d');
+                ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.strokeStyle = '#000';
+                const resize = () => { if(canvas.parentElement) { canvas.width = canvas.parentElement.clientWidth; canvas.height = 200; } };
+                resize();
+                window.addEventListener('resize', resize);
+                return () => window.removeEventListener('resize', resize);
+            }, []);
+            const getPos = (e) => {
+                const rect = canvasRef.current.getBoundingClientRect();
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                return { x: clientX - rect.left, y: clientY - rect.top };
+            };
+            const start = (e) => { const ctx = canvasRef.current.getContext('2d'); ctx.beginPath(); const pos = getPos(e); ctx.moveTo(pos.x, pos.y); canvasRef.current.isDrawing = true; };
+            const move = (e) => { if (!canvasRef.current.isDrawing) return; e.preventDefault(); const ctx = canvasRef.current.getContext('2d'); const pos = getPos(e); ctx.lineTo(pos.x, pos.y); ctx.stroke(); };
+            const end = () => { if(canvasRef.current.isDrawing) { canvasRef.current.isDrawing = false; onSave(canvasRef.current.toDataURL()); }};
+            const clear = () => { const canvas = canvasRef.current; canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height); onClear(); };
+            return (
+                <div className="w-full">
+                    <canvas ref={canvasRef} className="signature-pad w-full touch-none" onMouseDown={start} onMouseMove={move} onMouseUp={end} onMouseLeave={end} onTouchStart={start} onTouchMove={move} onTouchEnd={end} />
+                    <button onClick={clear} className="mt-2 text-sm text-red-500 underline flex items-center gap-1"><Icon name="eraser" size={14}/> 清除重簽</button>
+                </div>
+            );
+        };
+
+        const SideNavBar = ({ view, setView, badge }) => (
+            <div className="bg-slate-900 text-slate-300 w-24 flex-shrink-0 flex flex-col items-center py-6 shadow-xl z-50 h-screen fixed left-0 top-0 overflow-y-auto hidden md:flex">
+                <div className="font-bold text-white mb-8 flex flex-col items-center gap-2 text-center px-2">
+                    <div className="bg-red-600 p-2 rounded-xl text-white shadow-lg"><Icon name="flame" size={24}/></div>
+                    <span className="text-xs leading-tight opacity-80">消防檢查<br/>Pro v3.9</span>
+                </div>
+                <div className="flex flex-col gap-4 w-full px-2">
+                    {[
+                        {id:'basic', icon:'clipboard-list', label:'基本'}, 
+                        {id:'equipments', icon:'list-checks', label:'場所設備'},
+                        {id:'inspect', icon:'check-circle-2', label:'檢查'}, 
+                        {id:'report', icon:'file-text', label:'報告'}, 
+                        {id:'signature', icon:'pen-tool', label:'簽名'}
+                    ].map(btn => (
+                        <button key={btn.id} onClick={() => setView(btn.id)} className={`p-3 w-full rounded-xl flex flex-col items-center justify-center text-xs transition-all duration-200 group ${view === btn.id ? 'bg-blue-600 text-white shadow-md scale-105' : 'hover:bg-slate-800 hover:text-white'}`}>
+                            <div className="relative mb-1">
+                                <Icon name={btn.icon} size={24} className={view === btn.id ? "text-white" : "text-slate-400 group-hover:text-white"} />
+                                {btn.id==='report' && badge > 0 && <span className="absolute -top-1.5 -right-1.5 bg-red-500 text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center border-2 border-slate-900 font-bold shadow-sm">{badge}</span>}
+                            </div>
+                            <span className="whitespace-nowrap font-medium">{btn.label}</span>
+                        </button>
+                    ))}
+                </div>
+            </div>
+        );
+
+        const MobileNavBar = ({ view, setView, badge }) => (
+            <div className="bg-slate-900 text-slate-300 p-2 shadow-lg flex justify-between items-center fixed bottom-0 left-0 w-full z-50 md:hidden overflow-x-auto no-scrollbar pb-safe">
+                <div className="flex w-full justify-around gap-1">
+                    {[
+                        {id:'basic', icon:'clipboard-list', label:'基本'}, 
+                        {id:'equipments', icon:'list-checks', label:'設備'},
+                        {id:'inspect', icon:'check-circle-2', label:'檢查'}, 
+                        {id:'report', icon:'file-text', label:'報告'}, 
+                        {id:'signature', icon:'pen-tool', label:'簽名'}
+                    ].map(btn => (
+                        <button key={btn.id} onClick={() => setView(btn.id)} className={`p-2 min-w-[60px] rounded-lg flex flex-col items-center justify-center text-[10px] transition-colors ${view === btn.id ? 'text-blue-400 font-bold' : ''}`}>
+                            <div className="relative"><Icon name={btn.icon} size={20} />{btn.id==='report' && badge > 0 && <span className="absolute -top-1.5 -right-1.5 bg-red-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center border border-slate-900">{badge}</span>}</div>
+                            <span className="mt-0.5">{btn.label}</span>
+                        </button>
+                    ))}
+                </div>
+            </div>
+        );
+
+        const BasicInfoView = ({ info, setInfo, onNext }) => (
+            <div className="p-4 md:p-8 max-w-2xl mx-auto animate-fade-in pb-24 md:pb-8">
+                <div className="bg-white p-6 md:p-10 rounded-3xl shadow-lg border border-slate-100 space-y-8 mb-8">
+                    <div className="flex items-center gap-4 border-b border-slate-100 pb-6">
+                        <div className="bg-blue-50 p-4 rounded-2xl text-blue-600 shadow-sm"><Icon name="building-2" size={32}/></div>
+                        <div>
+                            <h2 className="text-2xl font-bold text-slate-800">案件基本資料</h2>
+                            <p className="text-slate-500 text-sm mt-1">請填寫本次檢查的相關資訊</p>
+                        </div>
+                    </div>
+                    <div className="space-y-6">
+                        <div>
+                            <label className="block text-sm font-bold text-slate-600 mb-2">案件名稱 / 大樓名稱</label>
+                            <input type="text" value={info.case} onChange={e => setInfo({...info, case: e.target.value})} className="w-full border-2 border-slate-200 p-4 rounded-xl bg-slate-50 focus:bg-white focus:border-blue-500 focus:ring-4 ring-blue-100 outline-none transition-all text-lg" placeholder="例如：台北101大樓" />
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div>
+                                <label className="block text-sm font-bold text-slate-600 mb-2">檢查日期</label>
+                                <input type="date" value={info.date} onChange={e => setInfo({...info, date: e.target.value})} className="w-full border-2 border-slate-200 p-4 rounded-xl bg-slate-50 focus:bg-white focus:border-blue-500 focus:ring-4 ring-blue-100 outline-none transition-all text-lg" />
+                            </div>
+                            <div>
+                                <label className="block text-sm font-bold text-slate-600 mb-2">檢查人員</label>
+                                <input type="text" value={info.name} onChange={e => setInfo({...info, name: e.target.value})} className="w-full border-2 border-slate-200 p-4 rounded-xl bg-slate-50 focus:bg-white focus:border-blue-500 focus:ring-4 ring-blue-100 outline-none transition-all text-lg" placeholder="請輸入姓名" />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <button onClick={onNext} className="w-full bg-blue-600 text-white py-5 rounded-2xl font-bold text-xl shadow-xl hover:bg-blue-700 hover:shadow-2xl active:scale-95 transition-all flex items-center justify-center gap-3">
+                    下一步：場所設備選項 <Icon name="arrow-right" size={24} />
+                </button>
+            </div>
+        );
+
+        const EquipmentsSelectView = ({ selectedEquipments, toggleEquipment, onNext }) => (
+            <div className="p-4 md:p-8 max-w-4xl mx-auto animate-fade-in pb-24 md:pb-8">
+                <div className="bg-white p-6 md:p-8 rounded-3xl shadow-lg border border-slate-100 space-y-6 mb-8">
+                    <div className="flex items-center gap-4 border-b border-slate-100 pb-6">
+                        <div className="bg-amber-50 p-4 rounded-2xl text-amber-600 shadow-sm"><Icon name="list-checks" size={32}/></div>
+                        <div>
+                            <h2 className="text-2xl font-bold text-slate-800">場所設備選項</h2>
+                            <p className="text-slate-500 text-sm mt-1">請勾選現場實際設置之設備，檢查頁面將只顯示勾選項目。</p>
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        {DATABASE.systems.map(sys => (
+                            <div key={sys} className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
+                                <h3 className="text-base font-bold text-slate-700 mb-3 flex items-center gap-2">
+                                    <div className="w-2 h-6 bg-slate-400 rounded-full"></div>
+                                    {sys}
+                                </h3>
+                                <div className="grid grid-cols-2 gap-3">
+                                    {DATABASE.equipments[sys].map(eq => (
+                                        <button 
+                                            key={eq} 
+                                            onClick={() => toggleEquipment(eq)}
+                                            className={`flex items-center gap-3 p-3 rounded-xl border-2 text-sm text-left transition-all duration-200 ${selectedEquipments.includes(eq) ? 'bg-white border-blue-500 text-blue-700 font-bold shadow-md transform scale-105' : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'}`}
+                                        >
+                                            <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center flex-shrink-0 transition-colors ${selectedEquipments.includes(eq) ? 'bg-blue-500 border-blue-500' : 'border-slate-300 bg-slate-100'}`}>
+                                                {selectedEquipments.includes(eq) && <Icon name="check" size={14} className="text-white"/>}
+                                            </div>
+                                            <span className="leading-tight">{eq}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+                <button onClick={onNext} className="w-full bg-blue-600 text-white py-5 rounded-2xl font-bold text-xl shadow-xl hover:bg-blue-700 hover:shadow-2xl active:scale-95 transition-all flex items-center justify-center gap-3">
+                    開始檢查 <Icon name="arrow-right" size={24} />
+                </button>
+            </div>
+        );
+
+        const InspectView = ({ activeSystem, setActiveSystem, activeEquipment, setActiveEquipment, activeComponent, setActiveComponent, location, setLocation, defects, setDefects, photos, setPhotos, onSave, selectedEquipments }) => {
+            const [customDefect, setCustomDefect] = useState("");
+            const [isEditingCustom, setIsEditingCustom] = useState(false);
+            const [currentDefectList, setCurrentDefectList] = useState([]);
+            const [defectNotes, setDefectNotes] = useState({});
+
+            const availableSystems = useMemo(() => DATABASE.systems.filter(sys => DATABASE.equipments[sys].some(eq => selectedEquipments.includes(eq))), [selectedEquipments]);
+            const availableEquipments = useMemo(() => DATABASE.equipments[activeSystem]?.filter(eq => selectedEquipments.includes(eq)) || [], [activeSystem, selectedEquipments]);
+
+            useEffect(() => setCurrentDefectList(getDefects(activeComponent).map(d => ({ name: d, isCustom: false }))), [activeComponent]);
+            useEffect(() => { if (availableSystems.length > 0 && !availableSystems.includes(activeSystem)) setActiveSystem(availableSystems[0]); }, [availableSystems]);
+            useEffect(() => { if (availableEquipments.length > 0 && (!activeEquipment || !availableEquipments.includes(activeEquipment))) setActiveEquipment(availableEquipments[0]); }, [availableEquipments]);
+            
+            useEffect(() => { setDefects({}); setPhotos([]); setDefectNotes({}); }, [activeComponent]);
+
+            if (selectedEquipments.length === 0) return <div className="p-8 text-center text-slate-500 mt-20"><Icon name="alert-circle" size={48} className="mx-auto mb-4 text-slate-300"/><h3 className="text-xl font-bold text-slate-700 mb-2">尚未選擇設備</h3><p>請先至「場所設備」頁面勾選本場所設置之消防設備。</p></div>;
+
+            const addCustomDefect = () => { if (customDefect.trim()) { setCurrentDefectList([...currentDefectList, { name: customDefect, isCustom: true }]); setDefects(prev => ({ ...prev, [customDefect]: (prev[customDefect] || 0) + 1 })); setCustomDefect(""); setIsEditingCustom(false); } };
+            const increment = (name) => setDefects(prev => ({ ...prev, [name]: (prev[name] || 0) + 1 }));
+            const decrement = (name) => setDefects(prev => { const newCount = (prev[name] || 0) - 1; if (newCount <= 0) { const { [name]: _, ...rest } = prev; return rest; } return { ...prev, [name]: newCount }; });
+            const handleAddPhoto = (e) => { if (e.target.files[0]) { const reader = new FileReader(); reader.onloadend = () => setPhotos([...photos, reader.result]); reader.readAsDataURL(e.target.files[0]); } };
+
+            return (
+                <div className="p-4 md:p-6 w-full h-full md:h-screen md:overflow-hidden pb-24 md:pb-6 flex flex-col md:flex-row gap-6 animate-fade-in">
+                    
+                    <div className="w-full md:w-1/3 flex flex-col gap-4 overflow-y-auto no-scrollbar h-full">
+                        <div className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 flex-shrink-0">
+                            <h3 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2"><Icon name="settings-2" /> 檢查項目設定</h3>
+                            <div className="space-y-4">
+                                <div>
+                                    <label className="text-xs font-bold text-slate-400 mb-1 pl-1 block">1. 系統</label>
+                                    <div className="relative">
+                                        <select value={activeSystem} onChange={e => setActiveSystem(e.target.value)} className="w-full p-4 border-2 border-slate-200 rounded-xl bg-slate-50 text-base font-bold text-slate-700 appearance-none focus:ring-4 ring-blue-100 outline-none truncate pr-10">
+                                            {availableSystems.map(s => <option key={s} value={s}>{s}</option>)}
+                                        </select>
+                                        <Icon name="chevron-down" size={20} className="absolute right-4 top-4 text-slate-400 pointer-events-none"/>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="text-xs font-bold text-slate-400 mb-1 pl-1 block">2. 設備</label>
+                                    <div className="relative">
+                                        <select value={activeEquipment} onChange={e => setActiveEquipment(e.target.value)} className="w-full p-4 border-2 border-slate-200 rounded-xl bg-slate-50 text-base font-bold text-slate-700 appearance-none focus:ring-4 ring-blue-100 outline-none truncate pr-10">
+                                            {availableEquipments.map(e => <option key={e} value={e}>{e}</option>)}
+                                        </select>
+                                        <Icon name="chevron-down" size={20} className="absolute right-4 top-4 text-slate-400 pointer-events-none"/>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="text-xs font-bold text-slate-400 mb-1 pl-1 block">3. 細項(器材)</label>
+                                    <div className="relative">
+                                        <select value={activeComponent} onChange={e => setActiveComponent(e.target.value)} className="w-full p-4 border-2 border-slate-200 rounded-xl bg-slate-50 text-base font-bold text-slate-700 appearance-none focus:ring-4 ring-blue-100 outline-none truncate pr-10">
+                                            {getComponents(activeEquipment).map(c => <option key={c} value={c}>{c}</option>)}
+                                        </select>
+                                        <Icon name="chevron-down" size={20} className="absolute right-4 top-4 text-slate-400 pointer-events-none"/>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 flex-grow flex flex-col">
+                            <h3 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2"><Icon name="map-pin" /> 檢查位置</h3>
+                            <div className="flex-grow">
+                                <textarea value={location} onChange={e => setLocation(e.target.value)} placeholder="例如：B1 機房、1F 大廳..." className="w-full h-full min-h-[100px] border-2 border-slate-200 p-4 rounded-xl bg-slate-50 outline-none focus:border-blue-500 focus:ring-4 ring-blue-100 transition-all resize-none text-lg"></textarea>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="w-full md:w-2/3 flex flex-col gap-4 h-full">
+                        <div className="bg-white rounded-3xl shadow-lg border border-slate-100 flex flex-col flex-grow overflow-hidden">
+                            <div className="bg-slate-50 p-5 border-b border-slate-100 flex justify-between items-center flex-shrink-0">
+                                <div className="flex items-center gap-3">
+                                    <div className="bg-blue-500 text-white p-3 rounded-xl shadow-lg shadow-blue-200"><Icon name="clipboard-check" size={28}/></div>
+                                    <div>
+                                        <h2 className="text-2xl font-extrabold text-slate-800">{activeComponent}</h2>
+                                        <p className="text-sm font-medium text-slate-500">{activeEquipment}</p>
+                                    </div>
+                                </div>
+                                <button onClick={onSave} className="bg-slate-800 text-white px-6 py-3 rounded-xl font-bold text-lg shadow-lg hover:bg-slate-900 active:scale-95 transition-all flex items-center gap-2">
+                                    <Icon name="save" /> 儲存
+                                </button>
+                            </div>
+                            
+                            <div className="p-6 overflow-y-auto flex-grow space-y-8">
+                                <div>
+                                    <div className="flex items-center justify-between mb-4">
+                                        <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">檢查結果</label>
+                                        {isEditingCustom ? (
+                                            <div className="flex gap-2">
+                                                <input type="text" value={customDefect} onChange={e => setCustomDefect(e.target.value)} className="border-2 border-blue-500 rounded-lg px-2 py-1 text-sm outline-none" placeholder="輸入缺失..." autoFocus />
+                                                <button onClick={addCustomDefect} className="bg-blue-600 text-white px-3 rounded-lg text-xs font-bold">確認</button>
+                                            </div>
+                                        ) : (
+                                            <button onClick={() => setIsEditingCustom(true)} className="text-blue-500 text-xs font-bold hover:underline">+ 自訂缺失</button>
+                                        )}
+                                    </div>
+                                    <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+                                        <div className={`relative p-4 rounded-2xl border-2 transition-all cursor-pointer select-none flex flex-col items-center justify-center gap-2 min-h-[100px] ${!Object.keys(defects).length || defects['功能正常'] ? 'bg-green-50 border-green-500 text-green-700 shadow-md transform scale-105' : 'bg-white border-slate-100 text-slate-400 hover:bg-slate-50'}`} onClick={() => { setDefects({'功能正常': 1}); }}>
+                                            <Icon name="check-circle" size={32}/> 
+                                            <span className="font-bold text-lg">功能正常</span>
+                                        </div>
+                                        
+                                        {currentDefectList.map((d, idx) => {
+                                            const count = defects[d.name] || 0;
+                                            return (
+                                                <div key={d.name} className={`relative p-4 rounded-2xl border-2 transition-all select-none flex flex-col justify-between min-h-[100px] ${count > 0 ? 'bg-red-50 border-red-500 shadow-md' : 'bg-white border-slate-100 hover:border-slate-300'}`} onClick={() => increment(d.name)}>
+                                                    <div className={`font-bold text-base leading-tight ${count>0 ? 'text-red-700' : 'text-slate-600'}`}>
+                                                        {d.name}
+                                                    </div>
+                                                    {count > 0 ? (
+                                                        <>
+                                                            <div className="flex items-center justify-between mt-3 bg-white/60 rounded-xl p-1" onClick={e => e.stopPropagation()}>
+                                                                <button onClick={() => decrement(d.name)} className="w-10 h-10 flex items-center justify-center bg-slate-200 rounded-lg hover:bg-slate-300 active:scale-90 transition-transform"><Icon name="minus" size={18}/></button>
+                                                                <span className="font-black text-2xl w-10 text-center text-slate-800">{count}</span>
+                                                                <button onClick={() => increment(d.name)} className="w-10 h-10 flex items-center justify-center bg-blue-500 text-white rounded-lg hover:bg-blue-600 active:scale-90 transition-transform"><Icon name="plus" size={18}/></button>
+                                                            </div>
+                                                            <input
+                                                                type="text"
+                                                                placeholder="輸入型號/備註"
+                                                                className="mt-2 w-full text-sm p-2 border border-slate-300 rounded-lg bg-white text-slate-700 placeholder-slate-400 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-200 transition-all shadow-sm"
+                                                                value={defectNotes[d.name] || ''}
+                                                                onClick={(e) => e.stopPropagation()}
+                                                                onChange={(e) => setDefectNotes(prev => ({...prev, [d.name]: e.target.value}))}
+                                                            />
+                                                        </>
+                                                    ) : (
+                                                        <div className="mt-3 text-slate-200 flex justify-end"><Icon name="plus-circle" size={24}/></div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label className="block text-sm font-bold text-slate-400 uppercase tracking-wider mb-4">現場照片 ({photos.length})</label>
+                                    <div className="flex gap-4 overflow-x-auto pb-4 scrollbar-hide">
+                                        <label className="flex-shrink-0 w-32 h-32 bg-slate-50 border-2 border-dashed border-slate-300 rounded-2xl flex flex-col items-center justify-center cursor-pointer hover:bg-slate-100 hover:border-blue-400 transition-all text-slate-400 group">
+                                            <div className="bg-white p-3 rounded-full shadow-sm mb-2 group-hover:scale-110 transition-transform"><Icon name="camera" size={24} className="text-blue-500"/></div>
+                                            <span className="text-xs font-bold text-slate-500">新增照片</span>
+                                            <input type="file" accept="image/*" className="hidden" onChange={handleAddPhoto} />
+                                        </label>
+                                        {photos.map((p, i) => (
+                                            <div key={i} className="relative w-32 h-32 flex-shrink-0 group">
+                                                <img src={p} className="w-full h-full object-cover rounded-2xl shadow-sm border border-slate-200" />
+                                                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors rounded-2xl"></div>
+                                                <button onClick={() => setPhotos(photos.filter((_, x) => x !== i))} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1.5 shadow-md hover:scale-110 transition-transform"><Icon name="x" size={14} /></button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const ReportView = ({ history, setHistory, info, signature, generatePDF, downloadCSV, onTriggerConfirm }) => {
+            const grouped = useMemo(() => {
+                const g = {};
+                history.forEach(h => { if (!g[h.system]) g[h.system] = []; g[h.system].push(h); });
+                return g;
+            }, [history]);
+
+            const updateCount = (id, defect, delta) => {
+                setHistory(prev => prev.map(rec => {
+                    if (rec.id !== id) return rec;
+                    const newItems = rec.defectItems.map(d => {
+                        if (d.name !== defect) return d;
+                        return { ...d, count: Math.max(0, d.count + delta) };
+                    }).filter(d => d.count > 0);
+                    if(newItems.length === 0) return { ...rec, result: '合格', defectItems: [{name: '功能正常', count: 1, regulation: ''}]};
+                    return { ...rec, defectItems: newItems };
+                }));
+            };
+
+            const handleDelete = (id) => {
+                onTriggerConfirm("確定要刪除此筆檢查紀錄嗎？", () => {
+                    setHistory(prev => prev.filter(x => x.id !== id));
+                });
+            };
+
+            const handleClearAll = () => {
+                onTriggerConfirm("警告：這將會清空所有檢查紀錄且無法復原！確定要執行嗎？", () => {
+                    setHistory([]);
+                });
+            };
+
+            return (
+                <div className="p-4 md:p-8 w-full max-w-6xl mx-auto animate-fade-in pb-24 md:pb-8">
+                    <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 mb-8 flex flex-wrap gap-6 justify-between items-center sticky top-0 md:top-6 z-30">
+                        <div>
+                            <h2 className="font-bold text-2xl text-slate-800 flex items-center gap-3"><Icon name="file-bar-chart-2" size={28}/> 檢查報告預覽</h2>
+                            <p className="text-sm font-medium text-slate-500 mt-1 pl-1">共 {history.length} 筆紀錄</p>
+                        </div>
+                        <div className="flex gap-3">
+                            <button onClick={generatePDF} className="bg-red-600 text-white px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 hover:bg-red-700 shadow-md active:scale-95 transition-all"><Icon name="file-down" size={20} /> PDF</button>
+                            <button onClick={downloadCSV} className="bg-green-600 text-white px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 hover:bg-green-700 shadow-md active:scale-95 transition-all"><Icon name="table" size={20} /> CSV</button>
+                            <button onClick={handleClearAll} className="bg-white text-slate-600 border-2 border-slate-200 px-5 py-2.5 rounded-xl font-bold hover:bg-slate-50 hover:border-slate-300 flex items-center gap-2 active:scale-95 transition-all"><Icon name="trash-2" size={20} /> 清空</button>
+                        </div>
+                    </div>
+                    <div id="report-content" className="bg-white p-10 md:p-12 shadow-2xl rounded-xl min-h-[297mm] mx-auto text-sm print:shadow-none print:p-0 print:rounded-none">
+                        <div className="text-center border-b-2 border-black pb-8 mb-10">
+                            <h1 className="text-4xl font-extrabold mb-6 tracking-wide text-slate-900">消防安全設備檢查報告書</h1>
+                            <div className="flex flex-wrap justify-center gap-x-12 gap-y-4 text-slate-600 font-medium text-base">
+                                <span className="flex items-center gap-2"><Icon name="building-2" size={18}/> 案件：{info.case || "未填寫"}</span>
+                                <span className="flex items-center gap-2"><Icon name="calendar" size={18}/> 日期：{info.date}</span>
+                                <span className="flex items-center gap-2"><Icon name="user" size={18}/> 檢查人員：{info.name || "未填寫"}</span>
+                            </div>
+                        </div>
+                        {Object.keys(grouped).length === 0 && <div className="text-center py-32 text-slate-400 border-2 border-dashed border-slate-300 rounded-3xl text-xl">尚無檢查資料</div>}
+                        {Object.keys(grouped).map(sys => (
+                            <div key={sys} className="mb-10 page-break">
+                                <h3 className="bg-slate-800 text-white px-6 py-2 font-bold inline-block rounded-r-full mb-5 text-lg shadow-md print:text-black print:bg-transparent print:border print:border-black print:shadow-none print:px-0 print:text-xl">{sys}</h3>
+                                <table className="w-full border-collapse border border-slate-400 text-base">
+                                    <thead><tr className="bg-slate-100 print:bg-gray-200"><th className="border border-slate-400 p-3 w-16 text-center">#</th><th className="border border-slate-400 p-3 w-40">位置 / 設備</th><th className="border border-slate-400 p-3">缺失內容與法規依據</th><th className="border border-slate-400 p-3 w-40 text-center">照片</th><th className="border border-slate-400 p-3 w-20 text-center no-print">操作</th></tr></thead>
+                                    <tbody>
+                                        {grouped[sys].map((item, idx) => (
+                                            <tr key={item.id} className="avoid-break hover:bg-slate-50 transition-colors">
+                                                <td className="border border-slate-400 p-3 text-center text-slate-500 font-bold">{idx + 1}</td>
+                                                <td className="border border-slate-400 p-3">
+                                                    <div className="font-bold text-slate-800 text-lg">{item.component}</div>
+                                                    <div className="text-sm text-slate-500 mt-2 flex items-start gap-1"><Icon name="map-pin" size={14} className="mt-0.5 text-blue-500"/>{item.location}</div>
+                                                </td>
+                                                <td className="border border-slate-400 p-3 align-top">
+                                                    {item.defectItems.map((d, i) => (
+                                                        <div key={d.name} className="mb-4 last:mb-0 group">
+                                                            <div className="flex items-center justify-between">
+                                                                <span className={`px-3 py-1 rounded-lg text-sm font-bold border ${d.name === '功能正常' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                                                                    {d.name} {d.count > 1 && `x ${d.count}`}
+                                                                    {d.note && <span className="ml-2 text-slate-600 font-normal text-sm bg-yellow-100 px-2 py-0.5 rounded-md border border-yellow-200">備註: {d.note}</span>}
+                                                                </span>
+                                                                <div className="flex gap-2 no-print opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                                                    <button onClick={() => updateCount(item.id, d.name, -1)} className="w-6 h-6 bg-slate-100 hover:bg-slate-200 rounded-md text-slate-600 flex items-center justify-center"><Icon name="minus" size={12}/></button>
+                                                                    <button onClick={() => updateCount(item.id, d.name, 1)} className="w-6 h-6 bg-blue-100 hover:bg-blue-200 rounded-md text-blue-600 flex items-center justify-center"><Icon name="plus" size={12}/></button>
+                                                                </div>
+                                                            </div>
+                                                            {d.regulation && <div className="text-sm text-slate-500 mt-2 ml-1 pl-3 border-l-4 border-slate-300 italic">{d.regulation}</div>}
+                                                        </div>
+                                                    ))}
+                                                </td>
+                                                <td className="border border-slate-400 p-3 text-center align-middle">
+                                                    {item.photos.length > 0 ? <div className="flex flex-wrap gap-2 justify-center">{item.photos.map((p, i) => <img key={i} src={p} className="w-20 h-20 object-cover border border-slate-300 rounded-lg shadow-sm cursor-pointer hover:scale-105 transition-transform" onClick={() => { const w = window.open(""); w.document.write('<img src="' + p + '" style="width:100%"/>'); }} />)}</div> : <span className="text-slate-300">-</span>}
+                                                </td>
+                                                <td className="border border-slate-400 p-3 text-center align-middle no-print"><button onClick={() => handleDelete(item.id)} className="text-red-400 hover:text-red-600 hover:bg-red-50 p-2 rounded-lg transition-colors"><Icon name="trash" size={20} /></button></td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ))}
+                        <div className="mt-20 flex justify-end">
+                            <div className="text-center w-64">
+                                <div className="text-left font-bold mb-6 text-slate-700 text-lg border-b-2 border-slate-800 pb-2">檢查人員簽章：</div>
+                                <div className="h-32 flex items-center justify-center">{signature ? <img src={signature} className="h-full object-contain" /> : <span className="text-slate-300 italic">未簽名</span>}</div>
+                                <div className="text-sm mt-4 text-slate-500 font-mono">{new Date().toLocaleString()} 簽署</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const SignatureView = ({ signature, setSignature, exportBackup, importBackup }) => (
+            <div className="p-4 md:p-8 max-w-2xl mx-auto animate-fade-in pb-24 md:pb-8">
+                <div className="bg-white p-6 md:p-10 rounded-3xl shadow-lg border border-slate-100 space-y-8">
+                    <div className="flex items-center gap-4 border-b border-slate-100 pb-6">
+                        <div className="bg-indigo-50 p-4 rounded-2xl text-indigo-600 shadow-sm"><Icon name="pen-tool" size={32}/></div>
+                        <div>
+                            <h2 className="text-2xl font-bold text-slate-800">電子簽名與管理</h2>
+                            <p className="text-slate-500 text-sm mt-1">簽名將印於報告末端，並可進行資料備份</p>
+                        </div>
+                    </div>
+                    
+                    <div>
+                        <label className="block text-sm font-bold text-slate-600 mb-3 flex justify-between"><span>簽名區域</span></label>
+                        {signature ? <div className="relative border-2 border-slate-200 rounded-2xl bg-slate-50 p-6 flex justify-center"><img src={signature} className="h-32" /><button onClick={() => setSignature(null)} className="absolute top-3 right-3 text-slate-400 hover:text-red-500 bg-white rounded-full p-2 shadow-md hover:shadow-lg transition-all"><Icon name="x" size={20} /></button></div> : <div className="border-2 border-slate-200 rounded-2xl overflow-hidden touch-none h-64"><SignaturePad onSave={setSignature} onClear={() => setSignature(null)} /></div>}
+                    </div>
+                    
+                    <div className="pt-6 border-t border-slate-100">
+                        <h3 className="text-lg font-bold text-slate-800 mb-4">資料備份</h3>
+                        <div className="grid grid-cols-2 gap-4">
+                            <button onClick={exportBackup} className="bg-slate-50 border-2 border-slate-200 text-slate-600 p-6 rounded-2xl hover:bg-white hover:border-blue-400 hover:text-blue-600 flex flex-col items-center gap-3 transition-all group">
+                                <div className="bg-white p-3 rounded-full shadow-sm group-hover:shadow-md transition-shadow"><Icon name="download" size={28} /></div>
+                                <span className="font-bold">匯出備份檔</span>
+                            </button>
+                            <label className="bg-slate-50 border-2 border-slate-200 text-slate-600 p-6 rounded-2xl hover:bg-white hover:border-emerald-400 hover:text-emerald-600 flex flex-col items-center gap-3 transition-all cursor-pointer group">
+                                <div className="bg-white p-3 rounded-full shadow-sm group-hover:shadow-md transition-shadow"><Icon name="upload" size={28} /></div>
+                                <span className="font-bold">匯入資料</span>
+                                <input type="file" onChange={importBackup} className="hidden" accept=".json" />
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        );
+
+        const App = () => {
+            const [view, setView] = useState('basic'); 
+            const [history, setHistory] = useState(() => { try { return JSON.parse(localStorage.getItem('fp-history-v6') || "[]"); } catch(e) { return []; } });
+            const [info, setInfo] = useState(() => JSON.parse(localStorage.getItem('fp-info') || '{"name":"","case":"","date":""}'));
+            const [signature, setSignature] = useState(localStorage.getItem('fp-signature') || null);
+            const [selectedEquipments, setSelectedEquipments] = useState(() => { try { return JSON.parse(localStorage.getItem('fp-selected-equipments') || "[]"); } catch(e) { return []; } });
+
+            const [activeSystem, setActiveSystem] = useState(DATABASE.systems[0]);
+            const [activeEquipment, setActiveEquipment] = useState("");
+            const [activeComponent, setActiveComponent] = useState("");
+            const [location, setLocation] = useState("");
+            const [defects, setDefects] = useState({});
+            const [photos, setPhotos] = useState([]);
+            const [defectNotes, setDefectNotes] = useState({});
+
+            const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+            const [confirmModal, setConfirmModal] = useState({ show: false, message: '', title: '', onConfirm: null });
+
+            useEffect(() => localStorage.setItem('fp-history-v6', JSON.stringify(history)), [history]);
+            useEffect(() => localStorage.setItem('fp-info', JSON.stringify(info)), [info]);
+            useEffect(() => localStorage.setItem('fp-selected-equipments', JSON.stringify(selectedEquipments)), [selectedEquipments]);
+            useEffect(() => { if(signature) localStorage.setItem('fp-signature', signature); }, [signature]);
+
+            useEffect(() => { const comps = getComponents(activeEquipment); setActiveComponent(comps[0]); }, [activeEquipment]);
+            useEffect(() => { setDefects({}); setPhotos([]); setDefectNotes({}); }, [activeComponent]);
+
+            const showToast = (message, type = 'success') => {
+                setToast({ show: true, message, type });
+            };
+
+            const triggerConfirm = (message, onConfirm) => {
+                setConfirmModal({
+                    show: true,
+                    title: '確認操作',
+                    message,
+                    onConfirm: () => {
+                        onConfirm();
+                        setConfirmModal(prev => ({ ...prev, show: false }));
+                    }
+                });
+            };
+
+            const saveRecord = () => {
+                if (!activeComponent) return;
+                const defectKeys = Object.keys(defects);
+                const isNormal = defectKeys.length === 0 || (defectKeys.length === 1 && defectKeys[0] === "功能正常");
+                const defectItems = isNormal 
+                    ? [{ name: "功能正常", count: 1, regulation: "", note: "" }]
+                    : defectKeys.map(dName => ({ name: dName, count: defects[dName], regulation: getRegulation(dName), note: defectNotes[dName] || "" }));
+
+                const record = { id: Date.now(), timestamp: new Date().toLocaleString(), location: location || "未指定位置", system: activeSystem, equipment: activeEquipment, component: activeComponent, result: isNormal ? "合格" : "不合格", defectItems: defectItems, photos: photos };
+                setHistory([record, ...history]);
+                setDefects({});
+                setPhotos([]);
+                setDefectNotes({});
+                showToast("紀錄已儲存");
+            };
+
+            const generatePDF = () => { const element = document.getElementById('report-content'); html2pdf().set({ margin: 5, filename: `消防檢查報告_${info.case}_${info.date}.pdf`, image: { type: 'jpeg', quality: 0.98 }, html2canvas: { scale: 2, useCORS: true }, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' } }).from(element).save(); };
+            const downloadCSV = () => { let csvContent = "data:text/csv;charset=utf-8,\uFEFF系統,設備,器材,位置,缺失項目,數量,型號/備註,法規依據,照片(Base64)\n"; history.forEach(item => { item.defectItems.forEach(d => { const row = [`"${item.system}"`, `"${item.equipment}"`, `"${item.component}"`, `"${item.location}"`, `"${d.name}"`, d.count, `"${d.note || ''}"`, `"${d.regulation}"`, `"${item.photos.join(';')}"`].join(","); csvContent += row + "\n"; }); }); const encodedUri = encodeURI(csvContent); const link = document.createElement("a"); link.setAttribute("href", encodedUri); link.setAttribute("download", `消防檢查報告_${info.case}_${info.date}.csv`); document.body.appendChild(link); link.click(); document.body.removeChild(link); };
+            const exportBackup = () => { const a = document.createElement('a'); a.href = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({ history, info, signature, selectedEquipments })); a.download = `Backup_${info.date}.json`; a.click(); };
+            
+            const importBackup = (e) => {
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                    try {
+                        const data = JSON.parse(ev.target.result);
+                        triggerConfirm("匯入將覆蓋現有資料，確定要執行嗎？", () => {
+                            if(data.history) setHistory(data.history);
+                            if(data.info) setInfo(data.info);
+                            if(data.signature) setSignature(data.signature);
+                            if(data.selectedEquipments) setSelectedEquipments(data.selectedEquipments);
+                            showToast("資料匯入成功！");
+                        });
+                    } catch(err) {
+                        showToast("檔案格式錯誤，無法匯入", "error");
+                    }
+                };
+                if(e.target.files[0]) reader.readAsText(e.target.files[0]);
+            };
+
+            const toggleEquipment = (eq) => { setSelectedEquipments(prev => prev.includes(eq) ? prev.filter(item => item !== eq) : [...prev, eq]); };
+
+            return (
+                <div className="min-h-screen bg-slate-50 text-slate-900 md:pl-24">
+                    <Toast show={toast.show} message={toast.message} type={toast.type} onClose={() => setToast(prev => ({...prev, show: false}))} />
+                    <ConfirmModal isOpen={confirmModal.show} title={confirmModal.title} message={confirmModal.message} onConfirm={confirmModal.onConfirm} onCancel={() => setConfirmModal(prev => ({...prev, show: false}))} />
+
+                    <SideNavBar view={view} setView={setView} badge={history.length} />
+                    <main className="w-full h-full">
+                        {view === 'basic' && <BasicInfoView info={info} setInfo={setInfo} onNext={() => setView('equipments')} />}
+                        {view === 'equipments' && <EquipmentsSelectView selectedEquipments={selectedEquipments} toggleEquipment={toggleEquipment} onNext={() => setView('inspect')} />}
+                        {view === 'inspect' && <InspectView activeSystem={activeSystem} setActiveSystem={setActiveSystem} activeEquipment={activeEquipment} setActiveEquipment={setActiveEquipment} activeComponent={activeComponent} setActiveComponent={setActiveComponent} location={location} setLocation={setLocation} defects={defects} setDefects={setDefects} photos={photos} setPhotos={setPhotos} onSave={saveRecord} selectedEquipments={selectedEquipments} />}
+                        {view === 'report' && <ReportView history={history} setHistory={setHistory} info={info} signature={signature} generatePDF={generatePDF} downloadCSV={downloadCSV} onTriggerConfirm={triggerConfirm} />}
+                        {view === 'signature' && <SignatureView signature={signature} setSignature={setSignature} exportBackup={exportBackup} importBackup={importBackup} />}
+                    </main>
+                    <MobileNavBar view={view} setView={setView} badge={history.length} />
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
